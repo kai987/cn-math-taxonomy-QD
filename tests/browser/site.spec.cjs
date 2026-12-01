@@ -144,7 +144,8 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(async ({ page }, info) => {
   expect(page.__runtimeErrors).toEqual([]);
   // Deliberate HTTP failures may log resource errors, but never JS exceptions.
-  const expectedFailure = info.title.startsWith('unavailable question bank') || info.title.startsWith('stale asset paths');
+  const expectedFailure = info.title.startsWith('unavailable question bank') || info.title.startsWith('stale asset paths') ||
+    info.title.startsWith('catalogue HTTP failure');
   expect(page.__consoleErrors.filter(message => !expectedFailure || !message.startsWith('Failed to load resource:'))).toEqual([]);
 });
 
@@ -200,6 +201,89 @@ test('catalogue filters, touch panels and current-topic diagnosis link', async (
   await expect(page.locator('#q-text')).toBeVisible();
   await expect(page.locator('.q-title')).toContainText('配方法');
   await noHorizontalOverflow(page);
+});
+
+test('switching diagnosis targets requires a choice and preserves the draft across refresh', async ({ page }) => {
+  const first = targetURL('cnm_p001', numeric.seed);
+  const second = targetURL('cnm_221', choice.seed);
+  await page.goto(first);
+  await page.locator('#ans').fill('123');
+  await page.goto(second);
+  const prompt = page.locator('#session-choice');
+  await expect(prompt).toBeVisible();
+  const saved = await savedSession(page);
+  expect(saved.draft.answer).toBe('123');
+  expect(saved.targets).toEqual(['cnm_p001']);
+  await page.reload();
+  await expect(prompt).toBeVisible();
+  expect(await savedSession(page)).toEqual(saved);
+  await activate(page, prompt.getByRole('button', { name: '继续上次诊断' }));
+  await expect(page.locator('#ans')).toHaveValue('123');
+  expect(new URL(page.url()).searchParams.get('target')).toBe('cnm_p001');
+  await page.reload();
+  await expect(page.locator('#ans')).toHaveValue('123');
+  await page.goto(second);
+  await activate(page, prompt.getByRole('button', { name: '替换并开始新诊断' }));
+  await expect(page.locator('#q-text')).toHaveText(choice.question.prompt);
+  await page.reload();
+  await expect(page.locator('#q-text')).toHaveText(choice.question.prompt);
+  expect((await savedSession(page)).targets).toEqual(['cnm_221']);
+});
+
+test('an older diagnosis tab cannot overwrite the new target when it closes', async ({ page, context }) => {
+  await page.goto(targetURL('cnm_p001', numeric.seed));
+  await page.locator('#ans').fill('123');
+  const other = await context.newPage();
+  await other.goto(targetURL('cnm_221', choice.seed));
+  await activate(other, other.getByRole('button', { name: '替换并开始新诊断' }));
+  await expect(other.locator('#q-text')).toHaveText(choice.question.prompt);
+  await expect(page.locator('#session-choice')).toBeVisible();
+  await page.close();
+  await other.reload();
+  await expect(other.locator('#q-text')).toHaveText(choice.question.prompt);
+  expect((await savedSession(other)).targets).toEqual(['cnm_221']);
+});
+
+test('choosing a chapter from the start screen protects an existing response', async ({ page }) => {
+  await page.goto(targetURL('cnm_p001', numeric.seed));
+  await page.locator('#ans').fill('321');
+  await page.goto(siteURL('/diagnose/'));
+  await page.locator('#stage').selectOption('j');
+  await page.locator('#search').fill('第一章 有理数');
+  await activate(page, page.getByRole('button', { name: '以整章为目标', exact: true }).first());
+  await expect(page.locator('#session-choice')).toContainText('整章');
+  expect((await savedSession(page)).draft.answer).toBe('321');
+  await activate(page, page.getByRole('button', { name: '继续上次诊断' }));
+  await expect(page.locator('#ans')).toHaveValue('321');
+});
+
+test('catalogue HTTP failure offers a retry that restores the linked topic', async ({ page }) => {
+  let fail = true;
+  await page.route('**/data/topics.json*', route => fail
+    ? route.fulfill({ status: 503, body: '{}' }) : route.continue());
+  await page.goto(siteURL('/#cnm_221'));
+  await expect(page.locator('#err')).toContainText('请检查网络连接');
+  await expect(page.locator('#err')).not.toContainText('http.server');
+  fail = false;
+  await activate(page, page.getByRole('button', { name: '重新加载', exact: true }));
+  await expect(page.locator('#main .title')).toHaveText('配方法');
+  await expect(page.locator('.topic-pick')).toHaveCount(topicCount);
+});
+
+test('unknown catalogue link recovers to search and handles invalid fragment changes', async ({ page }) => {
+  await page.goto(siteURL('/#cnm_999'));
+  await expect(page.locator('#main')).toContainText('未找到链接中的知识点');
+  await activate(page, page.getByRole('button', { name: '返回列表并搜索' }));
+  await expect(page.locator('#q')).toBeFocused();
+  expect(new URL(page.url()).hash).toBe('');
+  await page.locator('#q').fill('配方法');
+  await activate(page, page.locator('[data-id="cnm_221"] button'));
+  await expect(page.locator('#main .title')).toHaveText('配方法');
+  await page.evaluate(() => { location.hash = '%'; });
+  await expect(page.locator('#main')).toContainText('未找到链接中的知识点');
+  await expect(page.locator('.topic-pick[aria-current="true"]')).toHaveCount(0);
+  await page.evaluate(() => { location.hash = 'cnm_221'; });
+  await expect(page.locator('#main .title')).toHaveText('配方法');
 });
 
 test('text answer draft survives an ordinary refresh', async ({ page }) => {
@@ -588,11 +672,11 @@ test('the final one-question extension is accurately labelled and persists after
   expect((await savedSession(page)).limit).toBe(60);
 });
 
-test('ordered answers and named variables cannot be accepted after separators or names are changed', { tag: '@grading-contract' }, async ({ page }) => {
-  for (const example of [
-    { topic: 'cnm_059', item: orderedAnswers, incorrect: '40130', correct: '40,130' },
-    { topic: 'cnm_089', item: variableAnswers, incorrect: 'y=3,x=2', correct: 'y=2,x=3' }
-  ]) {
+for (const example of [
+  { topic: 'cnm_059', item: orderedAnswers, incorrect: '40130', correct: '40,130' },
+  { topic: 'cnm_089', item: variableAnswers, incorrect: 'y=3,x=2', correct: 'y=2,x=3' }
+]) {
+  test('ordered grading rejects changed separators or names for ' + example.topic, { tag: '@grading-contract' }, async ({ page }) => {
     await page.goto(targetURL(example.topic, example.item.seed));
     await expect(page.locator('#q-text')).toHaveText(example.item.question.prompt);
     await page.locator('#ans').fill(example.incorrect);
@@ -602,8 +686,8 @@ test('ordered answers and named variables cannot be accepted after separators or
     await page.locator('#ans').fill(example.correct);
     await activate(page, page.locator('#btn-submit'));
     await expect(page.locator('.verdict')).toHaveText('自动判定：正确');
-  }
-});
+  });
+}
 
 test('a required simplified formula keeps unfinished algebra in manual review after refresh', { tag: '@grading-contract' }, async ({ page }) => {
   await page.goto(targetURL('cnm_209', simplifiedFormula.seed));

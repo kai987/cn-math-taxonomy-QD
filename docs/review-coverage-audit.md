@@ -50,29 +50,7 @@ cnm_303_q1
 python3 scripts/validate.py
 python3 scripts/verify_questions.py --check
 python3 -m unittest discover -s tests -p 'test_*.py'
-python3 - <<'PY'
-import hashlib, json, subprocess
-from pathlib import Path
-r = json.loads(Path('data/review_coverage_audit.json').read_text())
-for name, digest in r['input_sha256'].items():
-    assert hashlib.sha256(Path(name).read_bytes()).hexdigest() == digest, name
-q = json.loads(Path('data/questions.json').read_text())
-ids = {x['id'] for x in q}
-base = json.loads(subprocess.check_output(['git', 'show', r['baseline_commit'] + ':data/questions.json']))
-base_auto = {x['id'] for x in base if x.get('verify')}
-current_by_id = {x['id']: x for x in q}
-assert all(current_by_id[x['id']] == x for x in base if x.get('verify'))
-review = json.loads(Path('data/answer_review_2026-10-30.json').read_text())
-review_ids = {x['id'] for x in review['entries']}
-assert len(q) == len(ids) == 2271
-assert ids == {x['id'] for x in base}
-assert len(base_auto) == 1739 and len(review_ids) == len(review['entries']) == 532
-assert review_ids == {x['id'] for x in base if not x.get('verify')}
-assert not (base_auto & review_ids)
-assert ids - (base_auto | review_ids) == set()
-assert r['inventory_partition']['pending_review_ids'] == []
-print('PASS: 2271 covered; pending review IDs = []')
-PY
+python3 scripts/check_review_coverage.py
 ```
 
 上述结果属于 AI 生成题库的核验与复核覆盖证据，不等于教师审核，也不把任意学生自然语言自动评分为正确。

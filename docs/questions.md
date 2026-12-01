@@ -318,6 +318,7 @@ python3 scripts/check_remaining_25.py
 python3 scripts/check_remaining_20.py
 python3 scripts/check_remaining_16.py
 python3 scripts/check_remaining_13.py
+python3 scripts/check_review_coverage.py
 python3 -m unittest discover -s tests -p 'test_*.py'
 npm test
 PLAYWRIGHT_WEBKIT=1 npm run test:browser
