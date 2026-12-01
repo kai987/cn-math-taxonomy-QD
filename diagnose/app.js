@@ -231,8 +231,18 @@
       return Array.isArray(old) && old.length === 9 && typeof old[8] === 'boolean' && JSON.stringify(old.slice(0, 8)) === JSON.stringify(base);
     } catch (error) { return false; }
   }
-  function save() {
+  function sameTargets(targets, saved) {
+    return saved && JSON.stringify(saved.targets) === JSON.stringify(targets);
+  }
+
+  function sameSession(expected, saved) {
+    return sameTargets(expected.targets, saved) && expected.seed === saved.seed;
+  }
+
+  function save(replaceStored) {
     if (demo || !session) return;
+    // A suspended tab may still receive pagehide after another tab switched targets.
+    if (replaceStored !== true && !sameSession(session, lsGet(LS_SESSION))) return;
     const item = currentItem();
     const draft = item && ui.key === item.topicId + '#' + item.attempt && ui.questionId === item.question.id
       ? { key: ui.key, questionId: ui.questionId, questionFingerprint: questionFingerprint(item.question), prompt: item.question.prompt,
@@ -281,12 +291,92 @@
   window.addEventListener('pagehide', save);
   window.addEventListener('cnm:before-update', save);
 
+  function clearSessionNotices() {
+    sessionNotice = '';
+    draftBackup = null;
+    draftBackupHistory = [];
+    assessmentHistoryBackup = null;
+    assessmentReview = null;
+    assessmentReviewIndex = null;
+  }
+
+  function checkOtherTab() {
+    if (demo || !session) return;
+    const saved = lsGet(LS_SESSION);
+    if (sameSession(session, saved)) return;
+    const { targets, limit } = session;
+    const label = sessionMeta.label;
+    session = null;
+    clearSessionNotices();
+    if (saved) openSession(targets, label, limit);
+    else renderStart();
+  }
+  window.addEventListener('storage', function (event) {
+    if (event.key === LS_SESSION || event.key === null) checkOtherTab();
+  });
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted) checkOtherTab();
+  });
+
+  function resumeSaved(saved, updateTarget) {
+    const latest = lsGet(LS_SESSION);
+    if (!sameSession(saved, latest)) {
+      renderStart('存档已更新，请重新选择。');
+      return;
+    }
+    if (!restoreSession(latest)) {
+      session = null;
+      renderStart('无法恢复这份进度，可以选择放弃存档后重新开始。');
+      return;
+    }
+    if (updateTarget) {
+      const url = new URL(location.href);
+      url.searchParams.delete('chapter');
+      url.searchParams.delete('limit');
+      url.searchParams.set('target', session.targets.join(','));
+      url.searchParams.set('seed', session.seed);
+      seedParam = session.seed;
+      history.replaceState(null, '', url);
+    }
+    render();
+  }
+
+  function openSession(targets, label, limit) {
+    const saved = lsGet(LS_SESSION);
+    if (!saved || !Array.isArray(saved.targets) || !saved.targets.length) {
+      startSession(targets, label, limit);
+      return;
+    }
+    const same = sameTargets(Array.from(new Set(targets)), saved) &&
+      (seedParam == null || saved.seed === seedParam);
+    if (same) {
+      resumeSaved(saved, false);
+      return;
+    }
+
+    const card = h('section', { class: 'card', id: 'session-choice' },
+      h('h2', null, '已有诊断进度'),
+      h('p', null, '上次的目标：', saved.label || saved.targets.map(nameOf).join('、')),
+      h('p', null, '新的目标：', label, '。开始新诊断会替换已保存的作答和草稿。'),
+      h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: function () { resumeSaved(saved, true); } }, '继续上次诊断'),
+        h('button', { onclick: function () {
+          const latest = lsGet(LS_SESSION);
+          if (latest && !sameSession(saved, latest)) {
+            openSession(targets, label, limit);
+          } else {
+            startSession(targets, label, limit);
+          }
+        } }, '替换并开始新诊断')));
+    show(card);
+  }
+
   function startSession(targets, label, limit) {
     session = E.createSession(D.graph, targets, { limit: limit || getSettings().limit, seed: newSeed(), avoid: seenList() });
     sessionMeta = { label: label };
-    sessionNotice = ''; draftBackup = null; draftBackupHistory = []; assessmentReview = null; assessmentReviewIndex = null; assessmentHistoryBackup = null;
+    clearSessionNotices();
     resetUi();
-    save();
+    save(true);
     render();
   }
 
@@ -301,13 +391,13 @@
       if (draftBackup && !sessionNotice) sessionNotice = '题目或诊断流程已更新，旧草稿已保留供核对，未自动填入新题。';
       resetUi();
       restoreDraft(saved.draft);
-      save();
+      save(true);
       return true;
     } catch (e) { return false; }
   }
 
   function restart() {
-    session = null; demo = null; sessionNotice = ''; draftBackup = null; draftBackupHistory = []; assessmentReview = null; assessmentReviewIndex = null; assessmentHistoryBackup = null;
+    session = null; demo = null; clearSessionNotices();
     lsDel(LS_SESSION);
     if (location.search) history.replaceState(null, '', location.pathname);
     render();
@@ -389,8 +479,11 @@
       page.append(h('div', { class: 'banner' },
         h('b', { text: '有一份未清除的诊断：' }), saved.label || saved.targets.map(nameOf).join('、'),
         '（已答 ' + (saved.answers || []).length + ' 题）　',
-        h('button', { class: 'primary', onclick: function () { if (restoreSession(saved)) render(); else { lsDel(LS_SESSION); renderStart('存档无法恢复，已清除。'); } } }, '继续'),
-        ' ', h('button', { onclick: function () { lsDel(LS_SESSION); renderStart(); } }, '放弃存档')));
+        h('button', { class: 'primary', onclick: function () { resumeSaved(saved, true); } }, '继续'),
+        ' ', h('button', { onclick: function () {
+          if (sameSession(saved, lsGet(LS_SESSION))) lsDel(LS_SESSION);
+          renderStart();
+        } }, '放弃存档')));
     }
     if (errMsg) page.append(h('p', { class: 'err', text: errMsg }));
 
@@ -460,13 +553,13 @@
             h('span', { class: 't', text: ch.label }),
             h('button', {
               class: 'primary', title: '把本章全部 ' + ch.topics.length + ' 个知识点一起作为目标',
-              onclick: function () { startSession(ch.topics.map(function (x) { return x.t.id; }), ch.volume + ' ' + ch.label + '（整章）'); }
+              onclick: function () { openSession(ch.topics.map(function (x) { return x.t.id; }), ch.volume + ' ' + ch.label + '（整章）'); }
             }, '以整章为目标')),
           c.rows.map(function (x) {
             return h('div', { class: 'topic-row', title: x.t.description },
               h('div', { class: 'topic-copy' }, h('span', { class: 'nm', text: x.t.name }),
                 x.section ? h('span', { class: 'sec', text: x.section }) : null),
-              h('button', { 'aria-label': '诊断：' + x.t.name, onclick: function () { startSession([x.t.id], x.t.name); } }, '选为目标'));
+              h('button', { 'aria-label': '诊断：' + x.t.name, onclick: function () { openSession([x.t.id], x.t.name); } }, '选为目标'));
           })));
       });
       box.append(det);
@@ -964,11 +1057,7 @@
       return;
     }
     if (resolved) {
-      const saved = lsGet(LS_SESSION);
-      const same = saved && JSON.stringify(saved.targets) === JSON.stringify(Array.from(new Set(resolved.ids))) &&
-        (seedParam == null || saved.seed === seedParam);
-      if (same && restoreSession(saved)) { render(); return; }
-      startSession(resolved.ids, resolved.label, limit);
+      openSession(resolved.ids, resolved.label, limit);
       return;
     }
     renderStart();

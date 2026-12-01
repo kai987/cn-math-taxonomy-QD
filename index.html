@@ -263,11 +263,16 @@ async function load() {
     if (!a.ok || !b.ok || !c.ok) throw new Error("HTTP " + a.status + "/" + b.status + "/" + c.status);
     topics = await a.json(); deps = await b.json(); aliases = (await c.json()).aliases || {};
   } catch (e) {
-    $("#main").replaceChildren(el("div", {id:"err"},
-      el("b", {text:"无法加载数据文件。"}), el("br"),
-      "浏览器出于安全限制不允许用 ", el("code", {text:"file://"}), " 直接读取本地 JSON。请在本目录运行：", el("br"),
-      el("code", {text:"python3 -m http.server 8000"}), " 然后访问 ", el("code", {text:"http://localhost:8000/"}),
-      el("br"), el("span", {class:"muted", text:"（" + e.message + "）"})));
+    const message = el("div", {id:"err", role:"alert"}, el("b", {text:"无法加载知识点列表。"}));
+    if (location.protocol === "file:") {
+      message.append(el("p", {}, "请在项目目录运行 ", el("code", {text:"python3 -m http.server 8000"}),
+        "，然后访问 ", el("code", {text:"http://localhost:8000/"}), "。"));
+    } else {
+      message.append(el("p", {text:"请检查网络连接，然后重试。"}),
+        el("button", {type:"button", class:"chip", onclick:() => location.reload(), text:"重新加载"}));
+    }
+    message.append(el("p", {class:"muted", text:e.message}));
+    $("#main").replaceChildren(message);
     $("#count").textContent = "";
     $("#show-detail").disabled = false;
     showPanel("detail", true);
@@ -285,11 +290,41 @@ async function load() {
   for (const d of doms) $("#fDomain").append(el("option", {value:d, text:d}));
   for (const [k, v] of Object.entries(TYPE_ZH)) $("#fType").append(el("option", {value:k, text:v}));
   for (const id of ["q", "fDomain", "fGrade", "fType"]) $("#" + id).addEventListener("input", renderList);
-  window.addEventListener("hashchange", () => select(decodeURIComponent(location.hash.slice(1)), true));
+  window.addEventListener("hashchange", showLinkedTopic);
   renderList();
-  const nPri = topics.filter(t => t.grade <= 6).length, nJun = topics.filter(t => t.grade >= 7).length;
-  if (location.hash.slice(1)) select(location.hash.slice(1), true);
-  else $("#main").replaceChildren(el("div", {class:"empty", text:"选择一个知识点，查看掌握标准、诊断题和先修关系。小学 " + nPri + "、初中 " + nJun + "，共 " + topics.length + " 个知识点、" + deps.length + " 条先修边。"}));
+  showLinkedTopic();
+}
+
+function showLinkedTopic() {
+  const hash = location.hash.slice(1);
+  let id = hash;
+  try { id = decodeURIComponent(hash); } catch { /* An invalid escape is an unknown topic. */ }
+  const topicId = byId.has(id) ? id : aliases[id]?.targets?.find(target => byId.has(target));
+  if (topicId) {
+    select(topicId, true);
+    return;
+  }
+  selected = null;
+  const previous = document.querySelector("#list li.sel");
+  if (previous) {
+    previous.classList.remove("sel");
+    previous.querySelector("button").setAttribute("aria-current", "false");
+  }
+  $("#show-detail").disabled = !hash;
+  if (!hash) {
+    const nPri = topics.filter(t => t.grade <= 6).length, nJun = topics.length - nPri;
+    $("#main").replaceChildren(el("div", {class:"empty", text:"选择一个知识点，查看掌握标准、诊断题和先修关系。小学 " + nPri + "、初中 " + nJun + "，共 " + topics.length + " 个知识点、" + deps.length + " 条先修边。"}));
+    showPanel("list", false);
+    return;
+  }
+  $("#main").replaceChildren(el("div", {class:"card"},
+    el("h2", {text:"未找到链接中的知识点"}),
+    el("button", {type:"button", class:"chip", text:"返回列表并搜索", onclick:() => {
+      history.replaceState(null, "", location.pathname + location.search);
+      showLinkedTopic();
+      $("#q").focus();
+    }})));
+  showPanel("detail", true);
 }
 
 function filtered() {
@@ -331,13 +366,9 @@ function renderList() {
 }
 
 function select(id, push) {
-  if (!byId.has(id) && aliases[id] && aliases[id].targets && aliases[id].targets.length) {
-    const first = aliases[id].targets[0];
-    if (byId.has(first)) return select(first, push);
-  }
   if (!byId.has(id)) return;
   selected = id;
-  if (push && decodeURIComponent(location.hash.slice(1)) !== id) {
+  if (push && location.hash.slice(1) !== id) {
     history.replaceState(null, "", location.pathname + location.search + "#" + id);
   }
   for (const li of document.querySelectorAll("#list li.item")) {
