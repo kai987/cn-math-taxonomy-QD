@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Check the fixed 43-item review without conflating formal and contextual proof."""
-from collections import Counter
 import json
 from pathlib import Path
-from check_manual_review import review_errors as validate_review
+from check_manual_review import check_manual_boundaries, review_errors as validate_review
 from math_models import MODEL_PATH
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,23 +14,7 @@ BASELINE = '8edd94ffb32593a33eb2ec7a50fc383f22fe589d'
 def review_errors(questions, review, records, topics=None):
     errors = validate_review(questions, review, records, topics, scope_count=43,
                              scope_sha256=SCOPE_SHA256, baseline=BASELINE)
-    categories = {'comparative_criterion', 'curriculum_convention', 'design_or_evidence', 'open_response'}
-    counts = Counter()
-    for entry in review.get('entries', []):
-        gap = entry.get('automation_gap')
-        if entry.get('status') != 'manual':
-            if gap is not None:
-                errors.append(entry['id'] + ': complete proof cannot retain an unresolved automation gap')
-            continue
-        if not isinstance(gap, dict) or gap.get('category') not in categories:
-            errors.append(entry['id'] + ': manual item needs a concrete automation-gap category')
-            continue
-        counts[gap['category']] += 1
-        for field in ('missing_basis', 'revisit_if'):
-            if not isinstance(gap.get(field), str) or len(gap[field]) < 12:
-                errors.append(entry['id'] + ': missing automation boundary: ' + field)
-    if review.get('summary', {}).get('manual_gap_categories') != dict(counts):
-        errors.append('manual-gap category counts disagree with current reviewed entries')
+    errors.extend(check_manual_boundaries(questions, review, check_self_models=False))
     return errors
 
 

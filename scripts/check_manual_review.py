@@ -84,6 +84,36 @@ def review_errors(questions, review, records, topics=None, *, scope_count=160,
     return errors
 
 
+def check_manual_boundaries(questions, review, *, check_self_models=True):
+    """Shared checks for the scopes that recorded explicit automation gaps."""
+    errors = []
+    categories = {'comparative_criterion', 'curriculum_convention', 'design_or_evidence', 'open_response'}
+    counts = Counter()
+    for entry in review.get('entries', []):
+        gap = entry.get('automation_gap')
+        if entry.get('status') != 'manual':
+            if gap is not None:
+                errors.append(entry['id'] + ': complete proof cannot retain an unresolved automation gap')
+            continue
+        if not isinstance(gap, dict) or gap.get('category') not in categories:
+            errors.append(entry['id'] + ': manual item needs a concrete automation-gap category')
+            continue
+        counts[gap['category']] += 1
+        for field in ('missing_basis', 'revisit_if'):
+            if not isinstance(gap.get(field), str) or len(gap[field]) < 12:
+                errors.append(entry['id'] + ': missing automation boundary: ' + field)
+    if review.get('summary', {}).get('manual_gap_categories') != dict(counts):
+        errors.append('manual-gap category counts disagree with current reviewed entries')
+    if not check_self_models:
+        return errors
+    by_id = {q['id']: q for q in questions}
+    reference_models = sum(entry.get('status') == 'model' and by_id.get(entry['id'], {}).get('type') == 'self'
+                           for entry in review.get('entries', []))
+    if review.get('summary', {}).get('self_reference_models') != reference_models:
+        errors.append('self reference model count disagrees with reviewed entries')
+    return errors
+
+
 def main():
     questions = json.loads((ROOT / 'data/questions.json').read_text())
     review = json.loads(PATH.read_text())

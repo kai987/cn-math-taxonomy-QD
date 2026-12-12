@@ -4,6 +4,7 @@
   const E = window.DiagEngine;
   const LS_SESSION = 'cnmDiagnose.session.v2';
   const LS_SETTINGS = 'cnmDiagnose.settings.v2';
+  const LS_REVIEWS = 'cnmDiagnose.reviews.v1';
   const LS_SEEN = 'cnmDiagnose.seen.v1';
   const LIMIT_MIN = 8, LIMIT_MAX = 30, EXTENDED_LIMIT_MAX = 60;
   const VOLUMES = [
@@ -28,27 +29,15 @@
   let startStage = '';
   let seedParam = null;    // URL 参数 seed：固定选题的随机种子
   let sessionNotice = '';
+  let savedRevision = null;
+  let savedContent = null;
+  let saveStatus = '';
   let draftBackup = null;
   let draftBackupHistory = []; // 多次题目/判题更新时保留更早的原稿
   let assessmentReview = null;   // 完整历史待复核工作副本，不以旧自动判定更新诊断
   let assessmentReviewIndex = null;
   let assessmentHistoryBackup = null; // 原记录只读备份，刷新后仍保留
   const touchInput = window.matchMedia('(pointer: coarse)');
-  const dataVersion = document.querySelector('meta[name="app-version"]').content;
-  const assetsBase = new URL(document.querySelector('meta[name="app-assets-base"]').content, document.baseURI);
-  async function fetchData(path) {
-    const url = new URL(path, assetsBase);
-    url.searchParams.set('v', dataVersion);
-    const controller = new AbortController();
-    const timeout = setTimeout(function () { controller.abort(); }, 15000);
-    try {
-      const response = await fetch(url, { signal: controller.signal, cache: 'no-cache' });
-      if (!response.ok) throw new Error(path + ' → HTTP ' + response.status);
-      return await response.json();
-    }
-    finally { clearTimeout(timeout); }
-  }
-
   /* ------------------------------------------------------------ 小工具 */
   function h(tag, attrs) {
     const el = document.createElement(tag);
@@ -79,7 +68,7 @@
     return el;
   }
   function lsGet(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
-  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 隐私模式等 */ } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
   function nameOf(id) { const t = D.graph.byId[id]; return t ? t.name : id; }
   function getSettings() {
@@ -148,12 +137,13 @@
   }
 
   /* ------------------------------------------------------------ 数据 */
-  async function loadData() {
+  async function loadData(retry) {
     const urls = ['data/topics.json', 'data/dependencies.json', 'data/cn-curriculum-standards.json', 'data/id-aliases.json'];
     // The full bank is required for the two-question diagnostic contract.
     // Catch immediately so a failed bank request cannot become an unhandled rejection.
-    const bankRequest = loadQuestionBank();
-    const js = await Promise.all(urls.map(fetchData));
+    const bankRequest = loadQuestionBank(retry);
+    const js = await Promise.all(urls.map(path => CnmData.fetchData(path, retry)));
+    CnmData.validateGraph(js[0], js[1], js[3].aliases);
     const bank = await bankRequest;
     if (bank.error) throw bank.error;
     const questions = bank.questions;
@@ -165,9 +155,9 @@
   }
 
   function bankError(message) { return Object.assign(new Error(message), { questionBank: true }); }
-  async function loadQuestionBank() {
+  async function loadQuestionBank(retry) {
     try {
-      return { questions: await fetchData('data/questions.json') };
+      return { questions: await CnmData.fetchData('data/questions.json', retry) };
     } catch (error) { return { error: bankError('题库请求失败：' + error.message) }; }
   }
   function validateQuestionBank(topics, questions) {
@@ -239,19 +229,128 @@
     return sameTargets(expected.targets, saved) && expected.seed === saved.seed;
   }
 
-  function save(replaceStored) {
-    if (demo || !session) return;
-    // A suspended tab may still receive pagehide after another tab switched targets.
-    if (replaceStored !== true && !sameSession(session, lsGet(LS_SESSION))) return;
+  function progressSnapshot() {
     const item = currentItem();
     const draft = item && ui.key === item.topicId + '#' + item.attempt && ui.questionId === item.question.id
       ? { key: ui.key, questionId: ui.questionId, questionFingerprint: questionFingerprint(item.question), prompt: item.question.prompt,
           answer: ui.answer, picked: ui.picked, phase: ui.phase } : null;
-    lsSet(LS_SESSION, {
+    return {
       v: 2, targets: session.targets, limit: session.limit, label: sessionMeta.label, answers: session.answers,
-      seed: session.seed, avoid: session.avoid, draft: draft, draftBackup: draftBackup, draftBackupHistory: draftBackupHistory,
-      assessmentReview: assessmentReview, assessmentHistoryBackup: assessmentHistoryBackup, savedAt: new Date().toISOString()
-    });
+      seed: session.seed, avoid: session.avoid, draft, draftBackup, draftBackupHistory,
+      assessmentReview, assessmentHistoryBackup
+    };
+  }
+
+  function revisionOf(saved) {
+    // Older v2 saves predate revisions. Their timestamp is sufficient until their next edit.
+    return saved && (saved.revision || saved.savedAt || 'legacy');
+  }
+
+  function updateSaveStatus(status) {
+    saveStatus = status;
+    const banner = document.getElementById('save-status');
+    if (!status || !session || demo) {
+      banner.hidden = true;
+      return;
+    }
+    const conflict = status === 'conflict';
+    banner.replaceChildren(
+      h('p', null, conflict ? '另一页已更新进度。此页的修改已暂停保存，可以先下载备份。'
+        : '浏览器无法保存进度。请先下载备份，以免刷新后丢失作答。'),
+      h('button', { onclick: exportProgress }, '下载此页进度'),
+      h('button', { onclick: function () {
+        if (conflict) {
+          const latest = lsGet(LS_SESSION);
+          if (latest) resumeSaved(latest, true);
+          else location.reload();
+        } else save();
+      } }, conflict ? '载入最新进度' : '重试保存'));
+    banner.hidden = false;
+  }
+
+  function save() {
+    if (demo || !session || saveStatus === 'conflict') return;
+    const snapshot = progressSnapshot();
+    const content = JSON.stringify(snapshot);
+    if (content === savedContent && !saveStatus) return;
+    try {
+      const stored = JSON.parse(localStorage.getItem(LS_SESSION));
+      if (revisionOf(stored) !== savedRevision) {
+        updateSaveStatus('conflict');
+        return;
+      }
+      const revision = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      localStorage.setItem(LS_SESSION, JSON.stringify({ ...snapshot, revision, savedAt: new Date().toISOString() }));
+      savedContent = content;
+      savedRevision = revision;
+      if (saveStatus) updateSaveStatus('');
+    } catch (error) {
+      if (!saveStatus) updateSaveStatus('unavailable');
+    }
+  }
+
+  function exportProgress() {
+    downloadJson({ tool: 'cn-math-taxonomy/progress', version: 1, progress: progressSnapshot() }, 'progress');
+  }
+
+  function readProgress(file) {
+    const saved = file && file.progress;
+    const validQuestion = id => typeof id === 'string' && E.questionById(D.graph, id);
+    const validBackup = draft => draft && typeof draft.answer === 'string' &&
+      (draft.prompt == null || typeof draft.prompt === 'string');
+    const validDraft = draft => validBackup(draft) &&
+      typeof draft.questionId === 'string' && typeof draft.questionFingerprint === 'string' &&
+      typeof draft.key === 'string' && ['ask', 'auto', 'self', 'skip'].includes(draft.phase);
+    if (!file || file.tool !== 'cn-math-taxonomy/progress' || file.version !== 1 || !saved || saved.v !== 2 ||
+        !Array.isArray(saved.targets) || !saved.targets.length || saved.targets.some(id => typeof id !== 'string' || !D.graph.byId[id]) ||
+        !Array.isArray(saved.answers) || saved.answers.length > saved.limit ||
+        !Number.isInteger(saved.limit) || saved.limit < 1 || saved.limit > EXTENDED_LIMIT_MAX ||
+        typeof saved.seed !== 'string' || typeof saved.label !== 'string' ||
+        !Array.isArray(saved.avoid) || !saved.avoid.every(validQuestion) ||
+        (saved.draft != null && !validDraft(saved.draft)) ||
+        (saved.draftBackup != null && !validBackup(saved.draftBackup)) ||
+        !Array.isArray(saved.draftBackupHistory) || !saved.draftBackupHistory.every(validBackup) ||
+        (saved.assessmentHistoryBackup != null && !Array.isArray(saved.assessmentHistoryBackup))) {
+      throw new Error('请选择由“备份进度”生成的完整文件。');
+    }
+    const records = saved.assessmentReview ?? saved.answers;
+    const validRecord = a => a && typeof a.id === 'string' && D.graph.byId[a.id] &&
+      (a.qid == null || validQuestion(a.qid)?.topicId === a.id) &&
+      ['correct', 'wrong', 'skip'].includes(a.result) &&
+      (a.assessment === undefined || ['self', 'automatic'].includes(a.assessment)) &&
+      (a.text == null || typeof a.text === 'string');
+    if (!Array.isArray(records) || records.length > EXTENDED_LIMIT_MAX ||
+        !records.every(validRecord) || !saved.answers.every(validRecord)) {
+      throw new Error('备份中的答题记录无效。');
+    }
+    const report = E.replayWithReport(D.graph, saved.targets, records, saved);
+    const pending = report.dropped.some(d => d.reason === 'assessment-review-required');
+    if ((report.dropped.length && !pending) ||
+        (saved.assessmentReview != null && (!pending || !saved.assessmentHistoryBackup ||
+          JSON.stringify(saved.answers) !== JSON.stringify(report.session.answers)))) {
+      throw new Error('备份与当前题库不匹配，无法完整恢复。');
+    }
+    return saved;
+  }
+
+  async function importProgress(event) {
+    const input = event.target;
+    const file = input.files[0];
+    if (!file) return;
+    input.value = '';
+    const message = document.getElementById('import-result');
+    try {
+      const saved = readProgress(JSON.parse(await file.text()));
+      if (!input.isConnected) return;
+      const existing = lsGet(LS_SESSION);
+      if (existing && !confirm('导入会替换当前诊断进度，确定继续吗？')) return;
+      if (revisionOf(existing) !== revisionOf(lsGet(LS_SESSION))) throw new Error('进度已更新，请重新导入。');
+      if (!restoreSession(saved, existing)) throw new Error('无法恢复这份进度。');
+      syncTargetUrl();
+      render();
+    } catch (error) {
+      message.textContent = error instanceof SyntaxError ? '文件格式有误，请选择进度备份。' : error.message;
+    }
   }
 
   function reportReplay(report, originalAnswers) {
@@ -284,15 +383,21 @@
     if (draft.phase === 'skip' || draft.phase === 'self') ui.phase = draft.phase;
     else if (draft.phase === 'auto' && ui.answer.trim()) {
       ui.verdict = E.judgeQuestion(item.question, ui.answer.trim());
-      ui.phase = ui.verdict.verdict === 'manual' ? 'self' : 'auto';
+      ui.phase = feedbackPhase(ui.verdict);
       if (item.question.self_assess) sessionNotice = '本题现在需要结合理由自评，已保留原选择，尚未把它计入诊断。';
     }
   }
   window.addEventListener('pagehide', save);
-  window.addEventListener('cnm:before-update', save);
+  window.addEventListener('cnm:before-update', function (event) {
+    save();
+    if (saveStatus && !confirm('此页进度尚未保存，仍要更新页面吗？')) event.preventDefault();
+  });
 
   function clearSessionNotices() {
     sessionNotice = '';
+    savedRevision = null;
+    savedContent = null;
+    updateSaveStatus('');
     draftBackup = null;
     draftBackupHistory = [];
     assessmentHistoryBackup = null;
@@ -303,7 +408,11 @@
   function checkOtherTab() {
     if (demo || !session) return;
     const saved = lsGet(LS_SESSION);
-    if (sameSession(session, saved)) return;
+    if (saveStatus === 'unavailable') return;
+    if (sameSession(session, saved)) {
+      if (savedRevision !== revisionOf(saved)) updateSaveStatus('conflict');
+      return;
+    }
     const { targets, limit } = session;
     const label = sessionMeta.label;
     session = null;
@@ -313,6 +422,7 @@
   }
   window.addEventListener('storage', function (event) {
     if (event.key === LS_SESSION || event.key === null) checkOtherTab();
+    if (event.key === LS_REVIEWS || event.key === null) renderNotebook();
   });
   window.addEventListener('pageshow', function (event) {
     if (event.persisted) checkOtherTab();
@@ -329,16 +439,18 @@
       renderStart('无法恢复这份进度，可以选择放弃存档后重新开始。');
       return;
     }
-    if (updateTarget) {
-      const url = new URL(location.href);
-      url.searchParams.delete('chapter');
-      url.searchParams.delete('limit');
-      url.searchParams.set('target', session.targets.join(','));
-      url.searchParams.set('seed', session.seed);
-      seedParam = session.seed;
-      history.replaceState(null, '', url);
-    }
+    if (updateTarget) syncTargetUrl();
     render();
+  }
+
+  function syncTargetUrl() {
+    const url = new URL(location.href);
+    url.searchParams.delete('chapter');
+    url.searchParams.delete('limit');
+    url.searchParams.set('target', session.targets.join(','));
+    url.searchParams.set('seed', session.seed);
+    seedParam = session.seed;
+    history.replaceState(null, '', url);
   }
 
   function openSession(targets, label, limit) {
@@ -362,7 +474,7 @@
         h('button', { class: 'primary', onclick: function () { resumeSaved(saved, true); } }, '继续上次诊断'),
         h('button', { onclick: function () {
           const latest = lsGet(LS_SESSION);
-          if (latest && !sameSession(saved, latest)) {
+          if (latest && (!sameSession(saved, latest) || revisionOf(saved) !== revisionOf(latest))) {
             openSession(targets, label, limit);
           } else {
             startSession(targets, label, limit);
@@ -371,17 +483,25 @@
     show(card);
   }
 
-  function startSession(targets, label, limit) {
-    session = E.createSession(D.graph, targets, { limit: limit || getSettings().limit, seed: newSeed(), avoid: seenList() });
+  function startSession(targets, label, limit, practiceAvoid) {
+    session = E.createSession(D.graph, targets, {
+      limit: limit || getSettings().limit, seed: newSeed(), avoid: practiceAvoid || seenList()
+    });
     sessionMeta = { label: label };
     clearSessionNotices();
+    savedRevision = revisionOf(lsGet(LS_SESSION));
     resetUi();
-    save(true);
     render();
   }
 
-  function restoreSession(saved) {
+  function restoreSession(saved, existing = saved) {
     try {
+      clearSessionNotices();
+      savedRevision = revisionOf(existing);
+      if (existing === saved) {
+        const { revision, savedAt, ...content } = saved;
+        savedContent = JSON.stringify(content);
+      }
       assessmentHistoryBackup = Array.isArray(saved.assessmentHistoryBackup) ? saved.assessmentHistoryBackup : null;
       const answers = Array.isArray(saved.assessmentReview) ? saved.assessmentReview : saved.answers;
       reportReplay(E.replayWithReport(D.graph, saved.targets, answers, { limit: saved.limit, seed: saved.seed, avoid: saved.avoid }), answers);
@@ -391,14 +511,14 @@
       if (draftBackup && !sessionNotice) sessionNotice = '题目或诊断流程已更新，旧草稿已保留供核对，未自动填入新题。';
       resetUi();
       restoreDraft(saved.draft);
-      save(true);
+      if (!currentItem()) save();
       return true;
-    } catch (e) { return false; }
+    } catch (e) { session = null; return false; }
   }
 
   function restart() {
+    if (session && !demo && saveStatus !== 'unavailable' && revisionOf(lsGet(LS_SESSION)) === savedRevision) lsDel(LS_SESSION);
     session = null; demo = null; clearSessionNotices();
-    lsDel(LS_SESSION);
     if (location.search) history.replaceState(null, '', location.pathname);
     render();
   }
@@ -472,6 +592,83 @@
   }
 
   /* ------------------------------------------------------------ 开始页 */
+  // Only explicitly saved results enter the notebook. Store question IDs and outcomes, not free text.
+  function reviewHistory() {
+    const history = lsGet(LS_REVIEWS);
+    if (!Array.isArray(history)) return [];
+    return history.filter(entry => entry && typeof entry.label === 'string' && Array.isArray(entry.results) &&
+      entry.results.every(row => row && typeof row.qid === 'string' && ['correct', 'wrong', 'skip'].includes(row.result)));
+  }
+
+  function saveReview(event) {
+    const button = event.currentTarget;
+    const results = session.answers.map(({ qid, result }) => ({ qid, result }));
+    const entry = { label: sessionMeta.label, date: new Date().toISOString(), results };
+    const history = reviewHistory();
+    if (!lsSet(LS_REVIEWS, [entry, ...history].slice(0, 20))) {
+      document.getElementById('review-message').textContent = '无法保存复习记录，请检查浏览器存储空间。';
+      return;
+    }
+    button.disabled = true;
+    button.textContent = '已保存到复习记录';
+    renderNotebook(true);
+  }
+
+  function renderNotebook(expand = false) {
+    const place = document.getElementById('notebook');
+    if (!place) return;
+    const history = reviewHistory();
+    if (!history.length) {
+      place.replaceChildren();
+      return;
+    }
+    const latest = new Map();
+    const records = history.map(entry => {
+      let correct = 0;
+      for (const row of entry.results) {
+        if (!latest.has(row.qid)) latest.set(row.qid, row.result);
+        if (row.result === 'correct') correct++;
+      }
+      return h('li', null, entry.label, ' · 答对 ' + correct + '/' + entry.results.length,
+        h('div', { class: 'muted small', text: new Date(entry.date).toLocaleString('zh-CN') }));
+    });
+    const mistakes = [];
+    for (const [qid, result] of latest) {
+      if (result === 'correct') continue;
+      const q = E.questionById(D.graph, qid);
+      if (!q) continue;
+      mistakes.push(h('li', { class: 'review-item' },
+        h('div', { class: 'grow' }, h('b', null, nameOf(q.topicId)), ' · ' + RESULT_LABEL[result],
+          h('div', { text: q.prompt })),
+        h('button', { class: 'small', onclick: () => {
+          const existing = lsGet(LS_SESSION);
+          if ((existing || session) && !confirm('重练会替换当前诊断进度，复习记录会保留。确定开始吗？')) return;
+          if (revisionOf(existing) !== revisionOf(lsGet(LS_SESSION))) {
+            alert('进度已更新，请重新选择。');
+            return;
+          }
+          const avoid = D.graph.bank[q.topicId].filter(item => item.id !== qid).map(item => item.id);
+          startSession([q.topicId], nameOf(q.topicId) + '（错题重练）', null, avoid);
+          syncTargetUrl();
+        } }, '重练此题')));
+    }
+    place.replaceChildren(h('details', { class: 'card', open: expand },
+      h('summary', null, '错题本（' + mistakes.length + '）与复习记录（' + history.length + '）'),
+      h('p', { class: 'muted small' }, '本机保留最近 20 次手动保存的结果。错题按每道题最近一次保存的结果整理。'),
+      mistakes.length ? h('ul', { class: 'review-list' }, mistakes) : h('p', null, '没有待复习的错题。'),
+      h('h3', null, '复习记录'), h('ol', null, records),
+      h('button', { class: 'small', onclick: () => {
+        if (!confirm('确定清空本机的错题本和复习记录吗？')) return;
+        lsDel(LS_REVIEWS);
+        renderNotebook();
+        const saveButton = document.getElementById('save-review');
+        if (saveButton) {
+          saveButton.disabled = false;
+          saveButton.textContent = '保存到复习记录';
+        }
+      } }, '清空复习记录')));
+  }
+
   function renderStart(errMsg) {
     const page = h('div');
     const saved = lsGet(LS_SESSION);
@@ -481,10 +678,12 @@
         '（已答 ' + (saved.answers || []).length + ' 题）　',
         h('button', { class: 'primary', onclick: function () { resumeSaved(saved, true); } }, '继续'),
         ' ', h('button', { onclick: function () {
-          if (sameSession(saved, lsGet(LS_SESSION))) lsDel(LS_SESSION);
+          if (revisionOf(saved) === revisionOf(lsGet(LS_SESSION))) lsDel(LS_SESSION);
           renderStart();
         } }, '放弃存档')));
     }
+    page.append(h('div', { id: 'notebook' }));
+    const importer = h('input', { type: 'file', accept: '.json,application/json', id: 'progress-file', hidden: true, onchange: importProgress });
     if (errMsg) page.append(h('p', { class: 'err', text: errMsg }));
 
     const st = getSettings();
@@ -497,7 +696,10 @@
       lsSet(LS_SETTINGS, { limit: v });
     });
     page.append(h('div', { class: 'card' },
-      h('h2', { text: '1. 选择诊断目标' }),
+      h('div', { class: 'row import-row' },
+        h('h2', { text: '1. 选择诊断目标' }), importer,
+        h('button', { class: 'small no-print', onclick: () => importer.click() }, '导入进度')),
+      h('div', { id: 'import-result', role: 'alert', class: 'err' }),
       h('p', { class: 'muted' }, '选择一个知识点或整章，检查掌握情况，找到需要巩固的先修知识。'),
       h('details', { class: 'how-it-works' }, h('summary', null, '诊断如何进行？'),
         h('p', { class: 'muted small' }, '工具会从目标开始提问：第一题答对就算掌握；答错会再出一道同级或更容易的题——第二题也错才算薄弱，并回溯到它的先修知识点，找到真正薄弱的根因；第二题答对则标为「不稳」。')),
@@ -510,7 +712,7 @@
           h('option', { value: 'p', selected: startStage === 'p', text: '小学 1–6 年级' }),
           h('option', { value: 'j', selected: startStage === 'j', text: '初中 7–9 年级' })),
         h('input', {
-          type: 'search', class: 'grow', id: 'search', 'aria-label': '搜索诊断目标', placeholder: '搜索知识点或章节，如：配方法',
+          type: 'search', class: 'grow', id: 'search', 'aria-label': '搜索诊断目标', placeholder: '搜索知识点、章节或编号',
           value: startQuery, oninput: function (e) { startQuery = e.target.value; fillList(listBox); }
         }))));
     const listBox = h('div', { id: 'target-list' });
@@ -518,12 +720,13 @@
     page.append(h('p', { class: 'muted small' },
       '数据来自本项目的 data/*.json（AI 生成的草稿，先修关系与题库未经教师审核）。进度和「出过的题」只保存在本机浏览器里（localStorage）。'));
     show(page);
+    renderNotebook();
     fillList(listBox);
     if (startQuery && !touchInput.matches) { const el = document.getElementById('search'); if (el) el.focus(); }
   }
 
   function fillList(box) {
-    while (box.firstChild) box.removeChild(box.firstChild);
+    const fragment = document.createDocumentFragment();
     const q = startQuery.trim().toLowerCase();
     let shown = 0;
     const primaryGrade = '一二三四五六';
@@ -537,7 +740,7 @@
         const chHit = q && ch.label.toLowerCase().indexOf(q) >= 0;
         const rows = ch.topics.filter(function (x) {
           if (!q || chHit) return true;
-          return (x.t.name + ' ' + x.t.description + ' ' + x.t.chapter).toLowerCase().indexOf(q) >= 0;
+          return CnmData.matches(x.t, q);
         });
         if (rows.length) chapters.push({ ch: ch, rows: rows });
       });
@@ -562,9 +765,10 @@
               h('button', { 'aria-label': '诊断：' + x.t.name, onclick: function () { openSession([x.t.id], x.t.name); } }, '选为目标'));
           })));
       });
-      box.append(det);
+      fragment.append(det);
     });
-    if (!shown) box.append(h('p', { class: 'muted', text: '没有匹配的知识点。' }));
+    if (!shown) fragment.append(h('p', { class: 'muted', text: '没有匹配的知识点。' }));
+    box.replaceChildren(fragment);
   }
 
   /* ------------------------------------------------------------ 出题页 */
@@ -581,13 +785,18 @@
     return session.targets.indexOf(id) >= 0 ? '这是你选择的目标知识点，先从它开始测。' : '检查目标的先修知识点。';
   }
 
+  function feedbackPhase(result) {
+    if (result.reason === 'decimal-required') return 'ask';
+    return result.verdict === 'manual' ? 'self' : 'auto';
+  }
+
   function judgeAndGo(item) {
     const q = item.question;
     const val = ui.answer.trim();
     if (!val) { const el = document.getElementById('ans'); if (el) el.focus(); return; }
     const r = E.judgeQuestion(q, val);
     ui.verdict = r;
-    ui.phase = r.verdict === 'manual' ? 'self' : 'auto';
+    ui.phase = feedbackPhase(r);
     renderQuestion(item);
   }
 
@@ -644,6 +853,10 @@
     }
 
     if (ui.phase === 'ask') {
+      if (ui.verdict && ui.verdict.reason === 'decimal-required') {
+        card.append(h('p', { class: 'notice', id: 'decimal-required', role: 'status' },
+          '数值正确，请按题目要求改用小数，再提交答案。'));
+      }
       if (q.type === 'choice') {
         card.append(h('div', { class: 'choices', id: 'choices' }, (q.choices || []).map(function (c) {
           return h('button', {
@@ -668,7 +881,13 @@
       } else {
         card.append(h('input', {
           type: 'text', class: 'ans-input', id: 'ans', 'aria-label': '你的答案', enterkeyhint: 'done', autocomplete: 'off', placeholder: '输入答案，多个答案用逗号分开', value: ui.answer,
-          oninput: function (e) { ui.answer = e.target.value; save(); },
+          oninput: function (e) {
+            ui.answer = e.target.value;
+            ui.verdict = null;
+            const tip = document.getElementById('decimal-required');
+            if (tip) tip.remove();
+            save();
+          },
           onkeydown: function (e) { if (e.key === 'Enter' && !e.isComposing) judgeAndGo(item); }
         }));
       }
@@ -709,6 +928,7 @@
       ? '提示：请结合题意、参考建议或示例和解析自评，确认后才计入诊断；其他合理表达或方法应结合理由判断。'
       : '提示：自动判题只是近似的（数字、分数、多个答案会做规范化后比较），一切以参考答案为准；判错了可以手动更正。'));
     card.append(h('div', { class: 'row no-print', style: 'margin-top:12px' },
+      demo ? null : h('button', { class: 'small', onclick: exportProgress }, '备份进度'),
       n > 0 ? h('button', { class: 'small', disabled: !!assessmentReview, onclick: function () { rebuild(session.answers.slice(0, -1)); } }, '撤销上一题') : null,
       h('button', { class: 'small', onclick: function () { if (confirm('确定放弃当前诊断并回到开始页吗？')) restart(); } }, '重新开始')));
     const page = h('div');
@@ -810,10 +1030,17 @@
       h('p', { class: 'muted small' }, '自动判题只是近似的，答题记录里可以更正任何一题。生成时间：' + new Date().toLocaleString('zh-CN')),
       h('div', { class: 'row result-actions no-print' },
         h('button', { class: 'primary', id: 'btn-export', onclick: exportJson }, '导出 JSON'),
+        demo ? null : h('button', { onclick: exportProgress }, '备份进度'),
         h('button', { id: 'btn-print', onclick: printPage }, '打印 / 另存为 PDF'),
         h('button', { onclick: function () { if (confirm('重新开始会清除当前进度，确定吗？')) restart(); } }, '重新开始'),
         session.answers.length ? h('button', { onclick: function () { rebuild(session.answers.slice(0, -1)); } }, '撤销上一题') : null));
+    if (!demo) {
+      summaryCard.append(h('div', { class: 'row review-tools no-print' },
+        h('button', { id: 'save-review', onclick: saveReview }, '保存到复习记录'),
+        h('span', { class: 'small muted', id: 'review-message', role: 'status' }, '在本机记录错题和答题结果，方便下次重练。')));
+    }
     page.append(summaryCard);
+    if (!demo) page.append(h('div', { id: 'notebook', class: 'no-print' }));
 
     page.append(h('div', { class: 'card', id: 'roots' },
       h('h2', { text: '薄弱的先修知识点（根因）' }),
@@ -861,6 +1088,7 @@
     page.append(standardsCard(sum));
     page.append(logCard());
     show(page);
+    if (!demo) renderNotebook();
   }
 
   function stat(cls, n, label) { return h('div', { class: 'stat ' + cls }, h('b', { text: String(n) }), label); }
@@ -985,8 +1213,12 @@
       untested: sum.untested.map(function (id) { return Object.assign(brief(id), { external: !!D.graph.byId[id].external }); }),
       standards: Array.from(stdIds).sort().map(function (k) { return { id: k, text: D.stdById[k] ? D.stdById[k].text : '' }; })
     };
+    downloadJson(out, 'diagnosis');
+  }
+
+  function downloadJson(out, prefix) {
     const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
-    const a = h('a', { href: URL.createObjectURL(blob), download: 'diagnosis-' + new Date().toISOString().slice(0, 10) + '.json' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: prefix + '-' + new Date().toISOString().slice(0, 10) + '.json' });
     document.body.append(a);
     a.click();
     a.remove();
@@ -1029,15 +1261,15 @@
     return null;
   }
 
-  async function init() {
+  async function init(retry = false) {
     show(h('p', { class: 'loading', role: 'status' }, '正在加载知识点与完整题库……'));
-    try { await loadData(); } catch (e) {
+    try { await loadData(retry); } catch (e) {
       clearRoot();
       root.append(h('div', { class: 'card', id: e.questionBank ? 'question-bank-error' : 'data-load-error', role: 'alert' },
         h('h2', { class: 'err', text: e.questionBank ? '题库未完整加载' : '数据加载失败' }),
         h('p', null, '诊断暂不可用。请检查网络后重试，已保存的进度和草稿会保留。'),
         h('p', { class: 'muted small', text: String(e.message || e) }),
-        h('button', { class: 'primary', id: 'btn-retry-data', onclick: init }, '重新加载'),
+        h('button', { class: 'primary', id: 'btn-retry-data', onclick: () => init(true) }, '重新加载'),
         h('a', { class: 'btn', href: '../index.html' }, '返回知识图谱')));
       return;
     }

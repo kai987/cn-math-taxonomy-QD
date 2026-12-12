@@ -145,7 +145,7 @@ test.afterEach(async ({ page }, info) => {
   expect(page.__runtimeErrors).toEqual([]);
   // Deliberate HTTP failures may log resource errors, but never JS exceptions.
   const expectedFailure = info.title.startsWith('unavailable question bank') || info.title.startsWith('stale asset paths') ||
-    info.title.startsWith('catalogue HTTP failure');
+    info.title.startsWith('catalogue HTTP failure') || info.title.startsWith('catalogue timeout');
   expect(page.__consoleErrors.filter(message => !expectedFailure || !message.startsWith('Failed to load resource:'))).toEqual([]);
 });
 
@@ -201,6 +201,163 @@ test('catalogue filters, touch panels and current-topic diagnosis link', async (
   await expect(page.locator('#q-text')).toBeVisible();
   await expect(page.locator('.q-title')).toContainText('配方法');
   await noHorizontalOverflow(page);
+});
+
+test('a saved mistake can be practiced and cleared by the next saved result', async ({ page }) => {
+  await page.goto(targetURL('cnm_p001', numeric.seed));
+  await page.locator('#ans').fill('123456');
+  await activate(page, page.locator('#btn-submit'));
+  await expect(page.locator('.verdict')).toHaveText('自动判定：不正确');
+  await activate(page, page.locator('#btn-next'));
+  const saved = await savedSession(page);
+  const replay = E.replay(graph, saved.targets, saved.answers, saved);
+  await answerCorrectly(page, E.nextItem(graph, replay));
+  await expect(page.locator('#summary')).toBeVisible();
+  await expect(page.locator('#notebook summary')).toHaveCount(0);
+  await activate(page, page.locator('#save-review'));
+  await expect(page.locator('#notebook .review-item')).toContainText(numeric.question.prompt);
+  await page.goto(siteURL('/diagnose/'));
+  await activate(page, page.locator('#notebook summary'));
+  page.once('dialog', dialog => dialog.accept());
+  await activate(page, page.getByRole('button', { name: '重练此题' }));
+  await expect(page.locator('#q-text')).toHaveText(numeric.question.prompt);
+  await page.reload();
+  await expect(page.locator('#q-text')).toHaveText(numeric.question.prompt);
+  await answerCorrectly(page, numeric);
+  await activate(page, page.locator('#save-review'));
+  await expect(page.locator('#notebook summary')).toContainText('错题本（0）与复习记录（2）');
+  await noHorizontalOverflow(page);
+  page.once('dialog', dialog => dialog.accept());
+  await activate(page, page.getByRole('button', { name: '清空复习记录' }));
+  await expect(page.locator('#notebook summary')).toHaveCount(0);
+  expect((await savedSession(page)).answers[0].result).toBe('correct');
+});
+
+test('same diagnosis in two tabs protects the latest edit and offers conflict recovery', async ({ page, context }) => {
+  const url = targetURL('cnm_p001', numeric.seed);
+  await page.goto(url);
+  await page.locator('#ans').fill('11');
+  const initial = await savedSession(page);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(other.locator('#ans')).toHaveValue('11');
+  expect((await savedSession(other)).revision).toBe(initial.revision);
+  await other.locator('#ans').fill('22');
+  const latest = await savedSession(other);
+  expect(latest.revision).not.toBe(initial.revision);
+  await expect(page.locator('#save-status')).toContainText('另一页已更新进度');
+  await page.locator('#ans').fill('33');
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  expect(await savedSession(page)).toEqual(latest);
+  await activate(page, page.getByRole('button', { name: '载入最新进度' }));
+  await expect(page.locator('#ans')).toHaveValue('22');
+  await expect(page.locator('#save-status')).toBeHidden();
+  await other.close();
+});
+
+test('blocked storage allows backup, validated import and retry without losing a draft', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'cnmDiagnose.session.v2' && !window.allowSaving) throw new DOMException('full', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await page.goto(targetURL('cnm_p001', numeric.seed));
+  await page.locator('#ans').fill('321');
+  await expect(page.locator('#save-status')).toContainText('无法保存');
+  const download = page.waitForEvent('download');
+  await activate(page, page.getByRole('button', { name: '下载此页进度' }));
+  const backup = await (await download).path();
+  expect(JSON.parse(fs.readFileSync(backup, 'utf8')).progress.draft.answer).toBe('321');
+  await page.goto(siteURL('/diagnose/'));
+  await page.locator('#progress-file').setInputFiles(backup);
+  await expect(page.locator('#ans')).toHaveValue('321');
+  await expect(page.locator('#save-status')).toBeVisible();
+  await page.evaluate(() => { window.allowSaving = true; });
+  await activate(page, page.getByRole('button', { name: '重试保存' }));
+  await expect(page.locator('#save-status')).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#ans')).toHaveValue('321');
+  await expect(page.locator('#q-text')).toHaveText(numeric.question.prompt);
+  await page.goto(siteURL('/diagnose/'));
+  const original = await savedSession(page);
+  const invalid = JSON.parse(fs.readFileSync(backup, 'utf8'));
+  invalid.progress.answers = [{ id: 'cnm_221', qid: 'cnm_221_q1', result: 'correct' }];
+  await page.locator('#progress-file').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(invalid)) });
+  await expect(page.locator('#import-result')).toContainText('无法完整恢复');
+  expect(await savedSession(page)).toEqual(original);
+});
+
+test('a correct fraction on a decimal task keeps the learner on the same problem', async ({ page }) => {
+  const item = forceQuestion('cnm_p079_q2');
+  await preferUnseenQuestion(page, item);
+  await page.goto(targetURL(item.question.topicId, item.seed));
+  await page.locator('#ans').fill('1/2');
+  await activate(page, page.locator('#btn-submit'));
+  await expect(page.locator('#decimal-required')).toContainText('数值正确');
+  await expect(page.locator('.refans')).toHaveCount(0);
+  expect((await savedSession(page)).answers).toEqual([]);
+  await page.reload();
+  await expect(page.locator('#ans')).toHaveValue('1/2');
+  await page.locator('#ans').fill('0.5');
+  await activate(page, page.locator('#btn-submit'));
+  await expect(page.locator('.verdict')).toHaveText('自动判定：正确');
+});
+
+test('catalogue and diagnosis search both resolve a case-insensitive topic ID', async ({ page }) => {
+  await page.goto(siteURL('/'));
+  await expect(page.locator('.topic-pick')).toHaveCount(topicCount);
+  await page.locator('#q').fill(' CNM_221 ');
+  await expect(page.locator('.topic-pick')).toHaveCount(1);
+  await page.goto(siteURL('/diagnose/'));
+  await page.locator('#search').fill(' CNM_221 ');
+  await expect(page.locator('.topic-row')).toHaveCount(1);
+  await activate(page, page.getByRole('button', { name: '诊断：配方法', exact: true }));
+  await expect(page.locator('.q-title')).toContainText('配方法');
+});
+
+test('catalogue timeout covers a stalled response and retry restores the deep link', async ({ page }) => {
+  await page.clock.install();
+  const pattern = '**/data/topics.json*';
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  await page.route(pattern, async route => {
+    await stalled;
+    await route.abort().catch(() => {});
+  });
+  const requested = page.waitForRequest(pattern);
+  await page.goto(siteURL('/#cnm_221'), { waitUntil: 'domcontentloaded' });
+  await requested;
+  await page.clock.fastForward(16000);
+  await expect(page.locator('#err')).toContainText('超时');
+  await page.unroute(pattern);
+  release();
+  await activate(page, page.getByRole('button', { name: '重新加载' }));
+  await expect(page.locator('#main .title')).toHaveText('配方法');
+});
+
+test('invalid graph data triggers retry on both pages and keeps saved progress', async ({ page }) => {
+  const url = targetURL('cnm_p001', numeric.seed);
+  await page.goto(url);
+  await page.locator('#ans').fill('456');
+  const broken = [{ topicId: 'cnm_221', prerequisiteId: 'missing', strength: 'hard' }];
+  const pattern = '**/data/dependencies.json*';
+  await page.route(pattern, route => route.fulfill({ json: broken }));
+  await page.goto(siteURL('/#cnm_221'));
+  await expect(page.locator('#err')).toContainText('先修关系');
+  await page.unroute(pattern);
+  await activate(page, page.getByRole('button', { name: '重新加载' }));
+  await expect(page.locator('#main .title')).toHaveText('配方法');
+  await page.route(pattern, route => route.fulfill({ json: [
+    { topicId: 'cnm_221', prerequisiteId: 'cnm_222', strength: 'hard' },
+    { topicId: 'cnm_222', prerequisiteId: 'cnm_221', strength: 'soft' }
+  ] }));
+  await page.goto(url);
+  await expect(page.locator('#data-load-error')).toContainText('循环');
+  await page.unroute(pattern);
+  await activate(page, page.locator('#btn-retry-data'));
+  await expect(page.locator('#ans')).toHaveValue('456');
 });
 
 test('switching diagnosis targets requires a choice and preserves the draft across refresh', async ({ page }) => {

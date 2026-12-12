@@ -9,7 +9,7 @@ import shutil
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = (
-    'index.html', 'update-check.js', '.nojekyll', 'LICENSE',
+    'index.html', 'update-check.js', 'site-data.js', '.nojekyll', 'LICENSE',
     'diagnose/index.html', 'diagnose/style.css', 'diagnose/engine.js', 'diagnose/app.js',
     'data/topics.json', 'data/dependencies.json', 'data/cn-curriculum-standards.json',
     'data/questions.json', 'data/id-aliases.json',

@@ -24,7 +24,7 @@
   }
 
   function reloadVersion(version) {
-    window.dispatchEvent(new Event('cnm:before-update'));
+    if (window.dispatchEvent(new Event('cnm:before-update', { cancelable: true })) === false) return;
     location.replace(updateUrl(version).href);
   }
 

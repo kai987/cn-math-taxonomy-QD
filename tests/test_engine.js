@@ -827,6 +827,26 @@ test('真实数据：章节名可解析', () => {
 console.log('题库数据');
 
 const questions = JSON.parse(fs.readFileSync(path.join(dataDir, 'questions.json'), 'utf8'));
+test('decimal prompts distinguish value from requested notation across the bank', () => {
+  const decimal = questions.filter(q => q.type === 'numeric' && q.prompt.includes('用小数作答'));
+  assert.equal(decimal.length, 76);
+  for (const q of decimal) {
+    const [whole, digits = ''] = q.answer.split('.');
+    const fraction = whole + digits + '/' + (10 ** digits.length);
+    assert.equal(E.judgeQuestion(q, fraction).reason, 'decimal-required', q.id);
+    assert.equal(E.judgeQuestion(q, q.answer).verdict, 'correct', q.id);
+  }
+  const grade = (id, text) => E.judgeQuestion(questions.find(q => q.id === id), text);
+  assert.equal(grade('cnm_p079_q2', '５０％').reason, 'decimal-required');
+  assert.equal(grade('cnm_p079_q2', '１÷２').reason, 'decimal-required');
+  assert.equal(grade('cnm_p079_q2', '３／４').verdict, 'wrong');
+  assert.equal(grade('cnm_p079_q2', '０．５０').verdict, 'correct');
+  assert.equal(grade('cnm_296_q4', '2，5/4').reason, 'decimal-required');
+  assert.equal(grade('cnm_296_q4', '2，1.25').verdict, 'correct');
+  assert.equal(grade('cnm_112_q4', '24/5').verdict, 'correct');
+  assert.equal(grade('cnm_p080_q2', '1/2').verdict, 'correct');
+});
+
 const RGQ = E.buildGraph(topics, deps, questions);
 const qByTopic = {};
 questions.forEach((q) => { (qByTopic[q.topicId] = qByTopic[q.topicId] || []).push(q); });

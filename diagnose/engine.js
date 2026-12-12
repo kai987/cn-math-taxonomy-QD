@@ -870,6 +870,11 @@
     return letter === q.answer ? { verdict: 'correct', reason: 'choice' } : { verdict: 'wrong', reason: 'choice' };
   }
 
+  function requiresDecimal(q) {
+    // Only explicit, terminal instructions in the reviewed bank. 可写成小数 is optional.
+    return q.type === 'numeric' && /[（，](?:用小数作答|用小数表示|(?:结果)?写成小数)）[。]?$/u.test(q.prompt || '');
+  }
+
   function judgeNumeric(user, q) {
     const refs = [q.answer].concat(q.accept || []);
     const parsedRefs = refs.map(function (reference) {
@@ -897,7 +902,12 @@
     if (!u.norm) return MANUAL_EMPTY;
     for (let i = 0; i < refs.length; i++) {
       const result = judgeParsed(u, parsedRefs[i], !q.unordered);
-      if (result.verdict === 'correct') return { verdict: 'correct', reason: i ? 'accept' : result.reason };
+      if (result.verdict === 'correct') {
+        if (requiresDecimal(q) && /[/%]/.test(u.norm)) {
+          return { verdict: 'manual', reason: 'decimal-required' };
+        }
+        return { verdict: 'correct', reason: i ? 'accept' : result.reason };
+      }
     }
     return judgeParsed(u, main, !q.unordered);
   }

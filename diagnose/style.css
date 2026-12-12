@@ -29,6 +29,19 @@ input[type=text], input[type=search], input[type=number], select { font: inherit
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .grow { flex: 1; min-width: 160px; }
 
+#save-status { max-width: 928px; margin: 12px auto 0; background: var(--warn-bg); border-color: #fde68a; }
+#save-status p { margin: 0 0 8px; }
+#save-status button + button { margin-left: 8px; }
+.import-row { justify-content: space-between; }
+.import-row h2 { margin: 0; }
+.review-tools { margin-top: 12px; }
+.review-list { padding: 0; }
+.review-item { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.review-item .grow { min-width: min(220px, 100%); }
+#notebook summary { font-weight: 600; }
+#notebook ol { padding-left: 22px; }
+#notebook ol li { margin-bottom: 8px; }
+
 /* 开始页 */
 .banner { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
 .banner.demo { background: var(--warn-bg); border-color: #fde68a; }

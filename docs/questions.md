@@ -296,7 +296,7 @@
 
 本轮修复/澄清 **4 题**：水箱 `100−5t` 例子补 `0≤t≤20` 分钟的物理时域；两道平行截线题明确分点在边的内部以排除退化三角形；三视图题明确正方体与投影坐标轴的标准放置。涉及的 q1 条件或参考说明同步到首页预览。验证器另补了错误精确三角分数、不放回抽取顺序、布尔数值混淆、未知抽样方案、超能力范围和空定义域等反例测试。
 
-新环境先安装离线测试依赖，再运行完整门禁：
+全库核验命令通过 `scripts/review_scopes.py` 逐一执行 14 份历史清单的校验器，发现清单缺失或未登记会报错。各轮脚本仍可单独运行。新环境先安装离线测试依赖，再运行完整门禁：
 
 ```sh
 python3 -m venv .venv
@@ -304,20 +304,6 @@ python3 -m venv .venv
 python3 -m pip install -r requirements-verification.txt
 python3 scripts/validate.py
 python3 scripts/verify_questions.py --check
-python3 scripts/check_answer_review.py
-python3 scripts/check_remaining_review.py
-python3 scripts/check_manual_review.py
-python3 scripts/check_remaining_105.py
-python3 scripts/check_remaining_63.py
-python3 scripts/check_remaining_43.py
-python3 scripts/check_remaining_41.py
-python3 scripts/check_remaining_36.py
-python3 scripts/check_remaining_33.py
-python3 scripts/check_remaining_29.py
-python3 scripts/check_remaining_25.py
-python3 scripts/check_remaining_20.py
-python3 scripts/check_remaining_16.py
-python3 scripts/check_remaining_13.py
 python3 scripts/check_review_coverage.py
 python3 -m unittest discover -s tests -p 'test_*.py'
 npm test

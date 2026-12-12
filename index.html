@@ -162,7 +162,7 @@ window.__cnmPageInteracted = false;
   <aside id="side" tabindex="-1" aria-label="知识点列表与筛选">
     <div id="filters">
       <div class="search-row">
-        <input id="q" type="search" aria-label="搜索知识点" placeholder="搜索知识点、章节…" autocomplete="off">
+        <input id="q" type="search" aria-label="搜索知识点" placeholder="搜索知识点、章节或编号" autocomplete="off">
         <button id="filter-toggle" type="button" aria-controls="filter-fields" aria-expanded="false">筛选</button>
       </div>
       <div id="filter-fields">
@@ -208,18 +208,12 @@ window.__cnmPageInteracted = false;
   <button id="show-detail" type="button" aria-controls="main" aria-pressed="false" disabled>知识详情</button>
 </nav>
 
+<script src="site-data.js"></script>
 <script>
 "use strict";
 const TYPE_ZH = {conceptual:"概念理解", procedural:"程序性技能", reasoning:"推理证明", application:"应用", modeling:"建模"};
 const GRADE_ZH = {1:"一", 2:"二", 3:"三", 4:"四", 5:"五", 6:"六", 7:"七", 8:"八", 9:"九"};
 const $ = s => document.querySelector(s);
-const dataVersion = document.querySelector('meta[name="app-version"]').content;
-const assetsBase = new URL(document.querySelector('meta[name="app-assets-base"]').content, document.baseURI);
-const fetchData = path => {
-  const url = new URL(path, assetsBase);
-  url.searchParams.set("v", dataVersion);
-  return fetch(url);
-};
 const el = (tag, attrs, ...kids) => {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -257,11 +251,15 @@ $("#reset-filters").addEventListener("click", () => {
 
 function gradeKey(t) { return t.external ? "小学" : GRADE_ZH[t.grade] + t.semester; }
 
-async function load() {
+async function load(retry = false) {
   try {
-    const [a, b, c] = await Promise.all([fetchData("data/topics.json"), fetchData("data/dependencies.json"), fetchData("data/id-aliases.json")]);
-    if (!a.ok || !b.ok || !c.ok) throw new Error("HTTP " + a.status + "/" + b.status + "/" + c.status);
-    topics = await a.json(); deps = await b.json(); aliases = (await c.json()).aliases || {};
+    const [items, edges, legacy] = await Promise.all(
+      ["data/topics.json", "data/dependencies.json", "data/id-aliases.json"].map(path => CnmData.fetchData(path, retry))
+    );
+    CnmData.validateGraph(items, edges, legacy.aliases);
+    topics = items;
+    deps = edges;
+    aliases = legacy.aliases;
   } catch (e) {
     const message = el("div", {id:"err", role:"alert"}, el("b", {text:"无法加载知识点列表。"}));
     if (location.protocol === "file:") {
@@ -269,7 +267,11 @@ async function load() {
         "，然后访问 ", el("code", {text:"http://localhost:8000/"}), "。"));
     } else {
       message.append(el("p", {text:"请检查网络连接，然后重试。"}),
-        el("button", {type:"button", class:"chip", onclick:() => location.reload(), text:"重新加载"}));
+        el("button", {type:"button", class:"chip", onclick:event => {
+          event.currentTarget.disabled = true;
+          event.currentTarget.textContent = "加载中…";
+          load(true);
+        }, text:"重新加载"}));
     }
     message.append(el("p", {class:"muted", text:e.message}));
     $("#main").replaceChildren(message);
@@ -338,28 +340,28 @@ function filtered() {
     if (g && g !== "p" && g !== "j") {
       if (g.length === 1 ? String(t.grade) !== g : (t.grade + t.semester) !== g) return false;
     }
-    if (q && !((t.name + t.description + (t.chapter || "") + t.id).toLowerCase().includes(q))) return false;
-    return true;
+    return CnmData.matches(t, q);
   });
 }
 
 function renderList() {
   const items = filtered(), ul = $("#list");
-  ul.replaceChildren();
+  const fragment = document.createDocumentFragment();
   let last = null;
   for (const t of items) {
     const key = gradeKey(t);
     if (key !== last) {
       last = key;
-      ul.append(el("li", {class:"grp", text: t.external ? "小学先修（外部节点）" : GRADE_ZH[t.grade] + "年级" + t.semester + "册"}));
+      fragment.append(el("li", {class:"grp", text: t.external ? "小学先修（外部节点）" : GRADE_ZH[t.grade] + "年级" + t.semester + "册"}));
     }
     const li = el("li", {class:"item" + (t.id === selected ? " sel" : ""), "data-id":t.id},
       el("button", {type:"button", class:"topic-pick", "aria-current":String(t.id === selected), onclick:() => select(t.id, true)},
       el("span", {class:"nm", text:t.name}),
       el("span", {class:"meta", text: t.external ? t.domain : t.domain + " · " + (t.chapter || "").replace(/^.. /, "")})));
-    ul.append(li);
+    fragment.append(li);
   }
-  if (!items.length) ul.append(el("li", {class:"empty", text:"没有找到匹配的知识点，试试其他关键词或重置筛选。"}));
+  if (!items.length) fragment.append(el("li", {class:"empty", text:"没有找到匹配的知识点，试试其他关键词或重置筛选。"}));
+  ul.replaceChildren(fragment);
   $("#count").textContent = "显示 " + items.length + " / " + topics.length + " 个知识点";
   const activeFilters = ["fDomain", "fGrade", "fType"].filter(id => $("#" + id).value).length;
   $("#filter-toggle").textContent = "筛选" + (activeFilters ? " · " + activeFilters : "");
@@ -371,7 +373,7 @@ function select(id, push) {
   if (push && location.hash.slice(1) !== id) {
     history.replaceState(null, "", location.pathname + location.search + "#" + id);
   }
-  for (const li of document.querySelectorAll("#list li.item")) {
+  for (const li of document.querySelectorAll('#list li.sel, #list [data-id="' + CSS.escape(id) + '"]')) {
     li.classList.toggle("sel", li.dataset.id === id);
     li.querySelector("button").setAttribute("aria-current", String(li.dataset.id === id));
   }
