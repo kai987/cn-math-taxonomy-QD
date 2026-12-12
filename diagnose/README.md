@@ -117,7 +117,7 @@ diagnose/app.js       界面：数据加载、开始页 / 出题页 / 结果页�
 diagnose/style.css    样式（含 @media print）
 tests/test_engine.js  Node 测试（无依赖）：node tests/test_engine.js
 scripts/screenshot.js 无头 Chrome 冒烟测试 + 截图：node scripts/screenshot.js
-screenshots/          01-start / 02-question / 03-result / 04-graph / 05-explanation .png
+screenshots/          保留 03-result.png，运行 scripts/screenshot.js 可生成全套截图
 data/questions.json   题库（2271 题，见 docs/questions.md）
 tests/browser/       Playwright 手机／平板／桌面与网络、更新回归
 ```

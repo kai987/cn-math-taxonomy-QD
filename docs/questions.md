@@ -427,7 +427,7 @@ numeric、choice 及 short 题可以带 `verify` 表达式，脚本在**受限�
 - **选择题干扰项**只对应「典型错误」的猜测，没有真实学生数据校准；难度标注（basic / standard / advanced）是出题者的主观判断，同一难度内也没有区分度数据。
 - 每个知识点只有 4–5 题：重测几次后会重复（诊断工具会优先出没出过的题，出完才重复）；也不足以支撑严肃的测评。
 - numeric 答案限于有理数（含小数），含根号、π 的答案只能做成选择题；short 题（23 道）和 self 题（6 道）靠规范化精确匹配或自评，等价写法可能被判成「需自评」。
-- 初中批次文件合并后已删除。小学批次留在 `data/_qbatches/primary_g1.json` … `primary_g6.json`。要改题直接改 `data/questions.json`（小学题若从批次重编，需按 `scripts/build_primary.py` 的说明先恢复含 `cnm_ext_*` 的依赖再编译），再跑 `verify_questions.py` 和 `validate.py`。
+- 初中批次文件合并后已删除。小学一至四年级及六年级的历史批次保存在 `data/_qbatches/`，五年级的 180 道题已完整收录在 `data/questions.json`。要改题直接改 `data/questions.json`（小学题若从批次重编，需按 `scripts/build_primary.py` 的说明先恢复含 `cnm_ext_*` 的依赖再编译），再跑 `verify_questions.py` 和 `validate.py`。
 
 ## 小学题（2026-10-19）
 

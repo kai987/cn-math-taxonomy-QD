@@ -87,7 +87,7 @@ data/cn-curriculum-standards.json  课标第一至第四学段内容要求（230
 data/id-aliases.json               旧 id cnm_ext_001…018 → 小学正式知识点（方案 b，节点已删除）
 docs/standards-mapping.md          课标对齐说明：来源、映射规则、覆盖率、未映射清单、局限
 data/questions.json      题库：小学每点 4 题、初中每点 4–5 题（共 2271 题）
-data/_qbatches/primary_g1.json … primary_g6.json   小学题按年级的生成批次（保留，便于对照）
+data/_qbatches/          一至四年级及六年级的历史批次，便于对照
 data/verification_report.json  题库答案核验报告（自动核验 + 独立第二遍复核）
 data/second_pass_log.json      第二遍复核的裁决与修正记录；data/_second_pass/ 是解题者的原始答案和推导
 docs/questions.md                题库格式、核验方法、统计、局限
@@ -99,7 +99,7 @@ index.html               单文件浏览页面（无外部依赖）
 diagnose/                诊断小工具（纯静态：index.html、engine.js、app.js、style.css、README.md）
 tests/test_engine.js     诊断引擎测试（Node，无依赖）
 scripts/screenshot.js    无头 Chrome 冒烟测试与截图脚本
-screenshots/             诊断小工具截图（01-start / 02-question / 03-result / 04-graph / 05-explanation）
+screenshots/             诊断结果示例（03-result.png），其它截图可用 scripts/screenshot.js 生成
 ```
 
 ### topics.json 字段
@@ -199,7 +199,7 @@ node scripts/screenshot.js                         # 冒烟测试 + 截图（需
 
 新边在并入全图之后做了传递约简（只约简新边，不动原来的初中—初中边）：写出并保留 **346** 条（小学内部 311，初中→小学 35；hard / soft 的删除规则与以前相同）。相对旧的 616 条，净增 293 条，现为 909 条。
 
-题库：每个小学知识点 **4** 题，共 **864** 题，全部是 numeric 或 choice（numeric 644，choice 220；basic 433，standard 431，没有 advanced）。语言按年级写，低年级不用超纲符号。numeric 题带 `verify`。`scripts/primary_recheck.py` 只读题干和选项重算了一遍，不一致 0 条，记在 `second_pass_log.json` 的 C 轮。批次文件留在 `data/_qbatches/primary_g1.json` … `primary_g6.json`。
+题库：每个小学知识点 **4** 题，共 **864** 题，全部是 numeric 或 choice（numeric 644，choice 220；basic 433，standard 431，没有 advanced）。语言按年级写，低年级不用超纲符号。numeric 题带 `verify`。`scripts/primary_recheck.py` 只读题干和选项重算了一遍，不一致 0 条，记在 `second_pass_log.json` 的 C 轮。批次文件中，一至四年级及六年级的历史版本保存在 `data/_qbatches/`，五年级题目见 `data/questions.json`。
 
 ## 题库（第五轮当时；小学题见上一节）
 
