@@ -1,12 +1,11 @@
 # 中小学数学知识图谱（一—九年级）
 
-对齐《义务教育数学课程标准（2022 年版）》与人教版一–九的知识点 DAG，附**自适应前置诊断**与题库。答错会沿先修边从初中一直回溯到具体的小学知识点，并给出按年级从低到高排列的学习路径。仓库名仍是 `cn-math-taxonomy`。
+对齐《义务教育数学课程标准（2022 年版）》与人教版一–九的知识点 DAG，附**自适应前置诊断**与题库。答错会沿先修边从初中一直回溯到具体的小学知识点，并给出按年级从低到高排列的学习路径。
 
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
-[![在线试用](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E8%AF%95%E7%94%A8-math.pansgo.com-2ea44f)](https://math.pansgo.com/)
-[![GitHub Pages 备份](https://img.shields.io/badge/备份-GitHub%20Pages-lightgrey)](https://xiaoyang111222.github.io/cn-math-taxonomy/)
+[![GitHub Pages](https://img.shields.io/badge/GitHub%20Pages-在线试用-2ea44f)](https://kai987.github.io/cn-math-taxonomy-QD/)
 
-**[→ 在线试用诊断（演示：配方法）](https://math.pansgo.com/diagnose/?target=cnm_221&demo=1)** · [知识图谱浏览](https://math.pansgo.com/) · [诊断工具](https://math.pansgo.com/diagnose/) · [GitHub Pages 备份](https://xiaoyang111222.github.io/cn-math-taxonomy/)
+**[→ 在线试用诊断（演示：配方法）](https://kai987.github.io/cn-math-taxonomy-QD/diagnose/?target=cnm_221&demo=1)** · [知识图谱浏览](https://kai987.github.io/cn-math-taxonomy-QD/) · [诊断工具](https://kai987.github.io/cn-math-taxonomy-QD/diagnose/)
 
 ![诊断结果示例：配方法 → 回溯到完全平方公式](screenshots/03-result.png)
 
@@ -257,12 +256,13 @@ python3 -m http.server 8000
 3. 用真实学生答题数据校准诊断题与先修强度。
 
 
-## 部署
+## 部署到 GitHub Pages
 
-### 本 fork 的 GitHub Pages
+在仓库的 **Settings → Pages → Build and deployment** 中将 **Source** 设为 **GitHub Actions**。
 
-站点：[kai987.github.io/cn-math-taxonomy-QD](https://kai987.github.io/cn-math-taxonomy-QD/)。
-向 `main` 推送后，`.github/workflows/pages.yml` 会先校验数据，运行引擎、发布及 Chromium / WebKit 的手机／平板／桌面浏览器回归测试，通过后再发布 GitHub Pages。仓库 Settings → Pages 的 Source 使用 **GitHub Actions**。
+[发布工作流](.github/workflows/pages.yml) 会在面向 `main` 的拉取请求中运行数据校验、诊断引擎测试、Chromium 和 WebKit 浏览器测试，并构建站点。合并或直接推送到 `main` 后，工作流会再次检查并发布到 [GitHub Pages](https://kai987.github.io/cn-math-taxonomy-QD/)。
+
+在 [Actions](https://github.com/kai987/cn-math-taxonomy-QD/actions/workflows/pages.yml) 中确认 `build` 和 `deploy` 都已成功，再核对 [线上版本](https://kai987.github.io/cn-math-taxonomy-QD/version.json) 中的 `version` 是否与本次发布的完整提交 SHA 一致。
 
 构建脚本 `scripts/build_site.py` 仅打包页面所需文件，把完整提交 SHA 写入页面和 `version.json`，并将 JavaScript、CSS 与 JSON 数据放在 `assets/<SHA>/` 目录。每个发布包只包含本次版本；旧页面不会把缺失的旧资源悄悄替换成另一版本的同名资源。根目录的 `update-check.js` 保留稳定地址，以便旧页面仍能检查线上版本并引导更新。
 
@@ -289,18 +289,6 @@ npm run test:browser
 测试覆盖答案更正、单位判题、草稿恢复、题库失败后重试、延迟加载更新脚本和窄屏布局。测试服务会构建临时发布包；报告、截图和跟踪文件不进入发布包或 Git 仓库。
 
 完整跨浏览器验收还可运行 `npx playwright install chromium webkit` 后执行 `PLAYWRIGHT_WEBKIT=1 npm run test:browser`，覆盖开放题、章节诊断、旋转、改判与撤销，以及题量追加到 60 题的边界。CI 默认包含此检查。
-
-### 上游原有的 Cloudflare 部署方式
-
-生产站点：https://math.pansgo.com/ （Pages 项目 `cn-math-taxonomy`，备用 https://cn-math-taxonomy.pages.dev/）。
-
-本仓库更新后，在本机执行一次即可重新发布静态页：
-
-```bash
-./scripts/deploy-cf.sh
-```
-
-脚本会打包 `index.html`、`diagnose/`、`data/` 中页面用到的文件，部署到 Cloudflare Pages 的 `main` 生产分支。不改动 VPS / Caddy。
 
 ## 许可证 / License
 
